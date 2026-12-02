@@ -177,13 +177,19 @@ async function load() {
 const PERSON_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.8 3.6-6 7-6s6.2 2.2 7 6"/></svg>`;
 
 // Corner buttons: + wherever the admin pages can be reached (at home; the gateway blocks them
-// elsewhere), and sign out for someone signed in.
+// elsewhere), and sign out for someone signed in. At home without signing in, the admin API
+// answers 401: then + goes through Google sign-in to the manage page.
 async function renderAccount() {
-  const [me, canAdd] = await Promise.all([
+  const [me, adminStatus] = await Promise.all([
     whoAmI(),
-    fetch("api/admin/players", { method: "HEAD", credentials: "same-origin" }).then((r) => r.ok, () => false),
+    fetch("api/admin/players", { method: "HEAD", credentials: "same-origin" }).then((r) => r.status, () => 0),
   ]);
-  document.getElementById("admin-link").hidden = !canAdd;
+  const add = document.getElementById("admin-link");
+  add.hidden = adminStatus !== 200 && adminStatus !== 401;
+  if (adminStatus === 401) {
+    add.href = signInUrl("/admin");
+    add.title = "Sign in to log a play, or add players and games";
+  }
   const acct = document.getElementById("account-link");
   if (!me?.email) return;
   acct.innerHTML = `${PERSON_ICON}<span class="corner-label">Sign out</span>`;

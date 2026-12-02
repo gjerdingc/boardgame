@@ -85,7 +85,7 @@ Needs Google sign-in set up in the gateway (`COMPOSE_PROFILES=sso`, `SSO_DOMAIN`
 /                               sign-in=/games  read-only
 ```
 
-Top to bottom: manage from home only, signed in, and from nowhere else. The collection is open. At home everything else is readable without signing in. Elsewhere the API answers 401 and pages go to `/games` until you sign in. The **+** button on the scoreboard only shows where `/api/admin/` answers, so not from outside.
+Top to bottom: manage from home only, signed in, and from nowhere else. The collection is open. At home everything else is readable without signing in. Elsewhere the API answers 401 and pages go to `/games` until you sign in. The **+** button on the scoreboard only shows where `/api/admin/` answers, so not from outside. At home without signing in it shows too, and takes you through Google sign-in to `/admin`.
 
 `from=home` uses the client's own address. Reach the gateway from home directly (split DNS to the gateway's local address), not through a port forward that rewrites the source.
 **Check this before you open the app to the internet**: visit it from a phone on mobile data and look at the gateway's **Traffic** page. The address shown must be the phone's public one, not your router's or a `172.x` Docker address. If every visitor looks like they are at home (source NAT or hairpin NAT on the port forward, Cloudflare Tunnel, Docker hiding IPv6 clients behind its bridge), `from=home` matches everyone.
