@@ -3,6 +3,7 @@
 A small web app for tracking the board games we play at home.
 
 - **Scoreboard (`/`)**: made for a TV or wall screen. It shows a leaderboard with wins, losses, win rate and recent form, the most played games with cover art and who is best at each, recent plays, plays per month, and a head-to-head table of wins and losses per game and player. It refreshes every minute.
+- **Public site on Cloudflare** (optional): a copy of the collection page on the internet, kept up to date from home, so guests don't need to reach the home server at all. See [Public site on Cloudflare](#public-site-on-cloudflare).
 - **Our games (`/games`)**: a read-only page anyone can open, for guests and family to browse the collection. Search by name, designer or theme, filter by player count and playing time, and sort. Tap a game to see its details (players, time, age, complexity, description, expansions) and our record at it. A link like `/games#game-12` opens that game directly, so you can share it. The grid button on the scoreboard leads here.
 - **Player pages (`/player?id=…`)**: each player's wins and losses per game, head to head, and every game they've played.
 - **Manage (`/admin`)**, for everyone at home, guests too: log plays (game, date, who played, winners, optional scores, how long it took and notes), add games, and add players. The **+** button in the bottom-right corner of the scoreboard leads here.
@@ -95,6 +96,69 @@ rules. Then the only thing between the internet and the admin pages is the clien
 
 Nothing here names a domain: changing it means the gateway's `ALLOWED_DOMAINS`, `SSO_DOMAIN` and the app's name, DNS, the redirect URI of the Google OAuth client, and a new QR code (`public/assets/games-qr.*`).
 
+## Public site on Cloudflare
+
+The collection page can also live on Cloudflare (free), as plain files with no server and no
+database behind them. Guests on the internet then never reach the home server: if the public site
+were broken into, all there is to find is what it already shows.
+
+```
+home: app ──writes──▶ /opt/boardgame/public-site ──read by──▶ publisher ──uploads──▶ Cloudflare
+```
+
+- **The app** (`PUBLIC_SITE=on`) writes a copy of the site every 10 minutes
+  (`PUBLIC_SITE_EVERY_MINUTES`), only when something changed: the collection page, and for each
+  game its details, how many times we've played it, how long it usually takes us and when we last
+  played it. Never players, winners, scores, notes, image links or the change log
+  (`src/publicSite.js` lists exactly what goes out). Cover pictures come from the app's cache.
+- **The publisher** (`boardgame-publisher`, from `publisher/`) checks for a new copy every
+  10 minutes (`PUBLISH_EVERY_MINUTES`) and uploads it with Cloudflare's `wrangler`, as an
+  assets-only Worker. It only reads the copy, holds the Cloudflare token instead of the app, and
+  isn't on the `proxy` network, so it can't reach the app. Only files that changed are uploaded.
+- All connections go out from home; nothing on the internet connects in. Changes show up on the
+  public site within about 20 minutes.
+
+"Last played" shows only the month (`PUBLIC_LAST_PLAYED=month`), so the site doesn't tell
+anyone which evenings we're at home playing. Set `day` for exact dates or `off` to leave it out.
+
+### Setting it up
+
+1. **Cloudflare account**: sign up at <https://dash.cloudflare.com> (free). Under
+   **Workers & Pages**, pick your `workers.dev` subdomain if asked (the site will be at
+   `https://our-games.<subdomain>.workers.dev`).
+2. **Account ID**: on the **Workers & Pages** overview (or the account home), copy the Account ID.
+3. **API token**: **My Profile → API Tokens → Create Token → Create Custom Token**, with
+   **Account · Workers Scripts · Edit**, limited to your account. If the first upload is refused
+   for lack of a permission, use the **Edit Cloudflare Workers** template instead. The token can
+   only change Workers, so even if it leaked, no one could reach home with it.
+4. **Stack variables** in Portainer: `PUBLIC_SITE=on`, `CLOUDFLARE_ACCOUNT_ID`,
+   `CLOUDFLARE_API_TOKEN`, and optionally `PUBLIC_SITE_NAME` (the Worker's name, default
+   `our-games`). Then **Pull and redeploy**.
+5. Check the publisher's log in Portainer: within a few minutes it says `Publishing site-…` and
+   wrangler prints the site's address.
+
+To use your own name instead of `workers.dev`, add a **Custom domain** to the Worker in the
+Cloudflare dashboard (the domain must be on Cloudflare). To make a printed QR code point to the
+public site, generate a new one for that address (`public/assets/games-qr.*`).
+
+### Closing the collection on the home gateway
+
+Once the public site works, the home app no longer needs to be open to everyone. Replace the
+path rules under [Gateway setup](#gateway-setup) with these, so that away from home everything
+needs a Google sign-in:
+
+```
+/admin                          from=home  sign-in
+/api/admin/                     from=home  sign-in=401
+/admin /api/admin/              deny
+/                               from=home  optional  read-only
+/api/                           sign-in=401  read-only
+/                               sign-in  read-only
+```
+
+Or turn **LAN only** on for the app to keep it off the internet completely. Then the stats can be
+seen only at home (or over a VPN to home, such as WireGuard or Tailscale).
+
 ## Backups
 
 Every day the app writes a copy of the database to `/data/backups/boardgames-YYYY-MM-DD.db` and keeps the last `BACKUP_KEEP_DAYS` (default 30). Anyone at home can download any of them, or a fresh one, under **Manage → History**, which also lists who changed what.
@@ -105,7 +169,7 @@ Copies on the same disk don't survive losing the disk: also copy `/opt/boardgame
 
 GitHub Actions builds the image on every push to `main` (not for README-only changes) and
 pushes it to `ghcr.io/gjerdingc/boardgame` as `:latest` and `:sha-<short commit>`, for amd64
-and arm64. It first starts the container and checks that it answers; if that fails, nothing is pushed. Pull requests are built and checked, not pushed.
+and arm64. The publisher's image goes to `ghcr.io/gjerdingc/boardgame-publisher` the same way. It first starts the container and checks that it answers; if that fails, nothing is pushed. Pull requests are built and checked, not pushed.
 
 Portainer stack from this repository, compose path `docker-compose.yml`. The host only pulls
 the image, so it needs internet access to `ghcr.io`, but no build tools. Stack environment variables:
@@ -115,13 +179,18 @@ the image, so it needs internet access to `ghcr.io`, but no build tools. Stack e
 | `BGG_TOKEN` | BoardGameGeek API token, see above |
 | `BACKUP_KEEP_DAYS` | Daily backups to keep, default 30 |
 | `ADMIN_SIGN_IN` | `required` (default): changing anything needs a signed-in user. `optional`: anyone who reaches `/admin` may (see Gateway setup) |
+| `PUBLIC_SITE` | `on`: write the public copy of the collection for the publisher. Default `off` |
+| `PUBLIC_LAST_PLAYED` | `month` (default), `day` or `off`: how the public site shows when a game was last played |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` | For the publisher; without them it publishes nothing. See [Public site on Cloudflare](#public-site-on-cloudflare) |
+| `PUBLIC_SITE_NAME` | The Worker's name on Cloudflare, default `our-games` |
 
 The container `boardgame-stats` has no host port. It joins the external Docker network
 `proxy` and serves plain HTTP on port 8080; the gateway terminates HTTPS. It runs as the
 `node` user (the entrypoint makes `/data` writable for it first).
 
 Data is kept on the host in `/opt/boardgame` (mounted at `/data`): `boardgames.db` with its
-`-wal` and `-shm` files, `backups/` and the cover image cache `covers/`. Docker creates the
+`-wal` and `-shm` files, `backups/`, the cover image cache `covers/` and, with `PUBLIC_SITE=on`,
+the public copy `public-site/` (rewritten by the app; no need to back it up). Docker creates the
 folder on the first deploy.
 
 To update, push to `main`, wait for the **image** workflow under the repository's **Actions** tab to

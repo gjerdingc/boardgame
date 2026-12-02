@@ -1,13 +1,18 @@
 // Read-only collection browser for guests and family.
+// The same page is the public site on Cloudflare (<body data-static>): there it reads the files
+// src/publicSite.js wrote instead of the API, and there is no signing in.
+const STATIC = document.body.hasAttribute("data-static");
 const filters = { q: "", players: "", time: "", type: "", sort: "rating" };
 let games = [];
 // Who is looking: null when the stats are off limits (not signed in, away from home).
 let me = null;
-const collectionApi = () => (me ? "api/collection" : "api/public/collection");
+const collectionUrl = () => (STATIC ? "data/collection.json" : me ? "api/collection" : "api/public/collection");
+const gameUrl = (id) => (STATIC ? `data/games/${Number(id)}.json` : `${collectionUrl()}/${id}`);
 
 // The header button: the scoreboard for those who may see it, otherwise a way to sign in.
 function renderAccount() {
   const el = $("#account");
+  if (STATIC) return;
   if (!me) {
     el.innerHTML = `<a class="btn" href="${signInUrl("/")}">Sign in for stats</a>`;
     return;
@@ -43,10 +48,21 @@ function weightText(w) {
   return "Very heavy";
 }
 
+const hasCover = (g) => (STATIC ? !!g.cover : !!(g.image || g.thumbnail));
+
 function coverStyle(g) {
-  return g.image || g.thumbnail
-    ? `style="background-image:url('covers/${g.id}'), radial-gradient(circle at 30% 20%, #2d5247, #10201b)"`
+  const src = STATIC ? g.cover : `covers/${g.id}`;
+  return hasCover(g)
+    ? `style="background-image:url('${esc(src)}'), radial-gradient(circle at 30% 20%, #2d5247, #10201b)"`
     : "";
+}
+
+// "2026-11-18" -> "yesterday", "2026-11" (the public site shows only the month) -> "in November 2026".
+function lastPlayedText(date) {
+  if (/^\d{4}-\d{2}$/.test(date || "")) {
+    return `in ${new Date(`${date}-15T12:00:00`).toLocaleDateString(undefined, { month: "long", year: "numeric" })}`;
+  }
+  return relDate(date).toLowerCase();
 }
 
 // ---------- Filtering ----------
@@ -90,8 +106,8 @@ function card(g) {
   ].filter(Boolean).join("");
   return `
     <a class="shelf-card" href="#game-${g.id}" aria-label="${esc(g.name)}">
-      <div class="game-cover ${g.image || g.thumbnail ? "" : "placeholder"}" ${coverStyle(g)}>
-        ${g.image || g.thumbnail ? "" : initial(g.name)}
+      <div class="game-cover ${hasCover(g) ? "" : "placeholder"}" ${coverStyle(g)}>
+        ${hasCover(g) ? "" : initial(g.name)}
         ${g.plays ? `<span class="play-badge" title="Times we've played it">${g.plays}×</span>` : ""}
       </div>
       <div class="game-info">
@@ -140,10 +156,10 @@ function detail(g) {
     ? `
       <section>
         <h3>Our record</h3>
-        <p class="muted">Played ${g.plays} time${g.plays === 1 ? "" : "s"}${g.last_played ? `, most recently ${relDate(g.last_played).toLowerCase()}` : ""}.
+        <p class="muted">Played ${g.plays} time${g.plays === 1 ? "" : "s"}${g.last_played ? `, most recently ${lastPlayedText(g.last_played)}` : ""}.
         ${g.timed_plays ? `It usually takes us about <b>${fmtDuration(g.avg_duration)}</b>${g.playing_time ? ` (the box says ${timeText(g.playing_time)})` : ""}${g.timed_plays > 1 && g.fastest !== g.longest ? `, from ${fmtDuration(g.fastest)} to ${fmtDuration(g.longest)}` : ""}.` : ""}
         ${g.champion ? `Reigning champion: <b class="champ-name"><span class="dot" style="background:${esc(g.champion.color)}"></span>${esc(g.champion.name)}</b> ♛` : ""}</p>
-        ${g.results ? "" : `<p class="muted"><a href="${signInUrl()}">Sign in</a> to see who wins.</p>`}
+        ${g.results || STATIC ? "" : `<p class="muted"><a href="${signInUrl()}">Sign in</a> to see who wins.</p>`}
         <div class="record-list">${(g.results || []).map((r) => `
           <div class="record">
             <span class="pname"><span class="dot" style="background:${esc(r.color)}"></span>${esc(r.name)}</span>
@@ -180,7 +196,7 @@ function detail(g) {
   return `
     <button class="modal-close" id="close" aria-label="Close">${ICONS.close}</button>
     <div class="modal-hero">
-      <div class="modal-cover ${g.image || g.thumbnail ? "" : "placeholder"}" ${coverStyle(g)}>${g.image || g.thumbnail ? "" : initial(g.name)}</div>
+      <div class="modal-cover ${hasCover(g) ? "" : "placeholder"}" ${coverStyle(g)}>${hasCover(g) ? "" : initial(g.name)}</div>
       <div class="modal-title">
         <h2 id="modal-title">${esc(g.name)}</h2>
         <div class="sub">${[g.year && esc(g.year), g.edition && `<span class="edition-tag">${esc(editionLabel(g.edition))}</span>`].filter(Boolean).join(" ")}</div>
@@ -201,7 +217,7 @@ async function openGame(id) {
   $("#modal-body").innerHTML = `<div class="empty">Loading…</div>`;
   if (!modal.open) modal.showModal();
   try {
-    const g = await api(`${collectionApi()}/${id}`);
+    const g = await api(gameUrl(id));
     $("#modal-body").innerHTML = detail(g);
     document.title = `${g.name} · Our Games`;
     const desc = $("#desc");
@@ -274,9 +290,9 @@ window.addEventListener("hashchange", syncFromHash);
 
 (async function init() {
   try {
-    me = await whoAmI();
+    me = STATIC ? null : await whoAmI();
     renderAccount();
-    games = await api(collectionApi());
+    games = await api(collectionUrl());
     const exps = games.reduce((n, g) => n + g.expansions.length, 0);
     $("#subtitle").textContent = `${games.length} game${games.length === 1 ? "" : "s"}${exps ? ` and ${exps} expansion${exps === 1 ? "" : "s"}` : ""} on the shelf · tap one to learn more`;
     // Type filter lists only the types that are in the collection.

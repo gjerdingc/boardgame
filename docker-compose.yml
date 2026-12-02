@@ -24,9 +24,31 @@ services:
       ADMIN_SIGN_IN: ${ADMIN_SIGN_IN:-required}
       # How many daily backups to keep in /data/backups.
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+      # on: write the public copy of the collection to /data/public-site for the publisher below.
+      PUBLIC_SITE: ${PUBLIC_SITE:-off}
+      # month (default), day or off: how exactly the public site shows when a game was last played.
+      PUBLIC_LAST_PLAYED: ${PUBLIC_LAST_PLAYED:-month}
     # Data on the host under /opt/boardgame, as for every tool: one folder to copy and back up.
     volumes:
       - /opt/boardgame:/data
+
+  # Uploads the public copy to Cloudflare (see "Public site on Cloudflare" in the README).
+  # Only reads the export, and is not on the proxy network: it can't reach the app at all.
+  # Without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID it does nothing.
+  boardgame-publisher:
+    image: ghcr.io/gjerdingc/boardgame-publisher:latest
+    pull_policy: always
+    container_name: boardgame-publisher
+    restart: unless-stopped
+    environment:
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      # The Worker's name: the site is at https://<name>.<your subdomain>.workers.dev
+      PUBLIC_SITE_NAME: ${PUBLIC_SITE_NAME:-our-games}
+      # How often to look for a new export.
+      PUBLISH_EVERY_MINUTES: ${PUBLISH_EVERY_MINUTES:-10}
+    volumes:
+      - /opt/boardgame/public-site:/export:ro
 
 networks:
   proxy:

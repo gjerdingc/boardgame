@@ -1,0 +1,9 @@
+{
+  "name": "boardgame-publisher",
+  "private": true,
+  "description": "Uploads the public copy of the collection to Cloudflare",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "wrangler": "^4.170.0"
+  }
+}

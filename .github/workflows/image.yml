@@ -1,4 +1,5 @@
-# Builds the app's image for amd64 and arm64 and pushes it to ghcr.io/<owner>/boardgame.
+# Builds the app's image for amd64 and arm64 and pushes it to ghcr.io/<owner>/boardgame,
+# and the publisher's (publisher/, uploads the public site) to ghcr.io/<owner>/boardgame-publisher.
 #   push to main   -> :latest and :sha-<short>
 #   pull request   -> build (amd64 only) and smoke test, nothing pushed
 # Docs-only pushes don't build.
@@ -38,7 +39,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: |
-          docker run -d --name bg -p 127.0.0.1:8080:8080 boardgame:test
+          docker run -d --name bg -p 127.0.0.1:8080:8080 -e PUBLIC_SITE=on boardgame:test
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8080/healthz && break
             sleep 1
@@ -65,6 +66,9 @@ jobs:
           check 405 /api/me -X POST
           # The app runs as node, not root
           test "$(docker exec bg stat -c %U /proc/1)" = node
+          # The public site was exported, as the static version of the collection page
+          docker exec bg sh -c 'grep -q "<body data-static>" /data/public-site/site-$(cat /data/public-site/current)/index.html' \
+            || { docker logs bg; exit 1; }
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -95,3 +99,59 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  publisher:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build for the smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: publisher
+          load: true
+          tags: boardgame-publisher:test
+          cache-from: type=gha,scope=publisher
+          cache-to: type=gha,mode=max,scope=publisher
+      - name: Smoke test
+        run: |
+          docker run --rm boardgame-publisher:test wrangler --version
+          # Without a Cloudflare token it says so and waits, instead of failing
+          docker run -d --name pub boardgame-publisher:test
+          sleep 5
+          docker logs pub
+          docker logs pub 2>&1 | grep -q "nothing is published"
+          docker rm -f pub
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name and tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/boardgame-publisher
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-,enable={{is_default_branch}}
+          labels: |
+            org.opencontainers.image.title=boardgame-publisher
+            org.opencontainers.image.description=Uploads the public copy of the board game collection to Cloudflare
+      - name: Build and push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: publisher
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=publisher
+          cache-to: type=gha,mode=max,scope=publisher

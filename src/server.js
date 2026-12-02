@@ -6,6 +6,7 @@ const bgg = require("./bgg");
 const backup = require("./backup");
 const { rankCandidates } = require("./bggMatch");
 const covers = require("./covers");
+const publicSite = require("./publicSite");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -662,14 +663,16 @@ app.get("/api/players/:id/stats", wrap((req, res) => {
 }));
 
 // ---------- Cover images (cached locally so the dashboard works even if BGG is slow) ----------
+function coverLink(id) {
+  const game = db.prepare("SELECT image, thumbnail FROM games WHERE id = ?").get(id);
+  return game?.image || game?.thumbnail || null;
+}
+
 // Open to everyone, so src/covers.js only fetches pictures (no SVG) from public addresses.
 app.get("/covers/:id", wrap(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1) return res.status(404).end();
-  const cover = await covers.get(id, () => {
-    const game = db.prepare("SELECT image, thumbnail FROM games WHERE id = ?").get(id);
-    return game?.image || game?.thumbnail || null;
-  });
+  const cover = await covers.get(id, () => coverLink(id));
   if (!cover) return res.status(404).end();
   res.set({
     "Cache-Control": "public, max-age=86400",
@@ -694,7 +697,7 @@ function championOf(gameId) {
 
 // Two versions: /api/public/ for everyone (the games and how often they're played, nothing about
 // players), and /api/collection for those who may see the stats.
-const collectionList = (full) => wrap((req, res) => {
+function collectionData(full) {
   const games = db.prepare(`
     SELECT g.id, g.name, g.year, g.edition, g.bgg_id, g.image, g.thumbnail, g.min_players, g.max_players,
            g.playing_time, g.min_age, g.rating, g.weight, g.categories, g.mechanics, g.types, g.designers, g.created_at,
@@ -709,15 +712,16 @@ const collectionList = (full) => wrap((req, res) => {
     g.expansions = exps.filter((x) => x.parent_id === g.id).map(({ parent_id, ...x }) => x);
     if (full) g.champion = championOf(g.id);
   }
-  res.json(games);
-});
-app.get("/api/collection", collectionList(true));
-app.get("/api/public/collection", collectionList(false));
+  return games;
+}
+app.get("/api/collection", wrap((req, res) => res.json(collectionData(true))));
+app.get("/api/public/collection", wrap((req, res) => res.json(collectionData(false))));
 
 // Everything about one game: details, expansions, and how we've done at it.
-const collectionGame = (full) => wrap((req, res) => {
-  const game = db.prepare("SELECT * FROM games WHERE id = ? AND parent_id IS NULL").get(req.params.id);
-  if (!game) return res.status(404).json({ error: "That game isn't in the collection" });
+// null when there is no such game.
+function gameData(id, full) {
+  const game = db.prepare("SELECT * FROM games WHERE id = ? AND parent_id IS NULL").get(id);
+  if (!game) return null;
   game.expansions = db.prepare(`
     SELECT g.id, g.name, g.year, g.edition, g.image, g.thumbnail,
            (SELECT COUNT(*) FROM play_expansions pe WHERE pe.expansion_id = g.id) AS plays
@@ -734,7 +738,7 @@ const collectionGame = (full) => wrap((req, res) => {
   game.plays = summary.plays;
   game.first_played = summary.first_played;
   game.last_played = summary.last_played;
-  if (!full) return res.json(game);
+  if (!full) return game;
   game.champion = championOf(game.id);
   game.results = db.prepare(`
     SELECT pl.id, pl.name, pl.color, COUNT(*) AS plays, SUM(pp.winner) AS wins,
@@ -744,6 +748,11 @@ const collectionGame = (full) => wrap((req, res) => {
     GROUP BY pl.id ORDER BY wins DESC, plays DESC, pl.name`).all(game.id);
   game.recent = playsWithPlayers(db.prepare(`
     SELECT p.* FROM plays p WHERE p.game_id = ? ORDER BY p.played_at DESC, p.id DESC LIMIT 5`).all(game.id));
+  return game;
+}
+const collectionGame = (full) => wrap((req, res) => {
+  const game = gameData(req.params.id, full);
+  if (!game) return res.status(404).json({ error: "That game isn't in the collection" });
   res.json(game);
 });
 app.get("/api/collection/:id", collectionGame(true));
@@ -753,4 +762,10 @@ app.get("/healthz", (req, res) => res.send("ok"));
 
 const PORT = Number(process.env.PORT) || 8080;
 backup.start();
+// The public copy of the collection for Cloudflare (PUBLIC_SITE=on): only the public versions.
+publicSite.start({
+  games: () => collectionData(false),
+  game: (id) => gameData(id, false),
+  cover: (id) => covers.get(id, () => coverLink(id)),
+});
 app.listen(PORT, "0.0.0.0", () => console.log(`Boardgame stats listening on http://0.0.0.0:${PORT}`));
